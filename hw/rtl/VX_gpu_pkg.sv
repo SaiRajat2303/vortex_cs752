@@ -1348,12 +1348,22 @@ package VX_gpu_pkg;
         cta_lane_t [`VX_CFG_NUM_THREADS-1:0]     lane_launch;
     } cta_warp_t;
 
+    // A kernel launch's lifetime on one core, for the power-gating history: start
+    // pulses on the core's first CTA of a launch, end once the core has drained and
+    // no CTA of the launch can still arrive.
+    typedef struct packed {
+        logic                   start;
+        logic                   finish;
+        logic [PC_BITS-1:0]     entry;
+    } pg_epoch_t;
+
     // CTA dispatcher state broadcast to the CTA-CSR stores that serve CSR reads:
     // the per-CTA context, shared by every launch lane.
     typedef struct packed {
         logic                   ctx_write;
         logic [NCTA_WIDTH-1:0]  ctx_waddr;
         cta_ctx_t               ctx_wdata;
+        pg_epoch_t              pg_epoch;
     } cta_bcast_t;
 
     // One launch lane's per-warp state: the warp's rank/lane record and CTA id.

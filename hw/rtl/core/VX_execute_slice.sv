@@ -100,17 +100,19 @@ import VX_tcu_pkg::*;
     // Power gating (VX_CFG_UNIT_PG_ENABLE) of the FPU and TCU blocks: while a block is
     // powered down or waking, its reset is held and its dispatch handshake is masked,
     // so the request waits in the dispatcher.
-`define BLOCK_CG(name, ex, busy, pg) \
+`define BLOCK_CG(name, ex, busy, pg, bet) \
     wire name``_clk, name``_reset, name``_dispatch_ok; \
     VX_unit_cg #( \
         .INSTANCE_ID  (`SFORMATF(("%s-%s-cg", INSTANCE_ID, `"name`"))), \
         .PG           (pg), \
         .TIMEOUT      (`VX_CFG_PG_TIMEOUT), \
         .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT), \
-        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES) \
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES), \
+        .BET          (bet) \
     ) name``_cg ( \
         .clk         (clk), \
         .reset       (reset), \
+        .pg_epoch    (cta_bcast.pg_epoch), \
         .in_valid    (dispatch_if[ex].valid), \
         .in_start    (dispatch_if[ex].valid && dispatch_if[ex].ready && dispatch_if[ex].data.sop), \
         .out_end     (commit_if[ex].valid && commit_if[ex].ready && commit_if[ex].data.eop), \
@@ -135,17 +137,17 @@ import VX_tcu_pkg::*;
     wire fpu_csr_write_pending;
 `endif
 
-    `BLOCK_CG(alu, EX_ALU, 1'b0, 0);
+    `BLOCK_CG(alu, EX_ALU, 1'b0, 0, 0);
     `UNUSED_VAR ({alu_reset, alu_dispatch_ok})
     // The LSU keeps memory requests and stores pending after commit.
-    `BLOCK_CG(lsu, EX_LSU, (lsu_busy || tcu_lsu_req_active), 0);
+    `BLOCK_CG(lsu, EX_LSU, (lsu_busy || tcu_lsu_req_active), 0, 0);
     `UNUSED_VAR ({lsu_reset, lsu_dispatch_ok})
 `ifdef VX_CFG_EXT_F_ENABLE
-    `BLOCK_CG(fpu, EX_FPU, fpu_csr_write_pending, 1);
+    `BLOCK_CG(fpu, EX_FPU, fpu_csr_write_pending, 1, `VX_CFG_PG_BET_FPU);
     `PG_DISPATCH(fpu, EX_FPU);
 `endif
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    `BLOCK_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1);
+    `BLOCK_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1, `VX_CFG_PG_BET_TCU);
     `PG_DISPATCH(tcu, EX_TCU);
 `else
     `UNUSED_VAR (tcu_lsu_rsp_active)

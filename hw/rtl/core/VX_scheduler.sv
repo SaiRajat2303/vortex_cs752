@@ -39,6 +39,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     output cta_bcast_t      cta_bcast,
 
     VX_kmu_bus_if.slave     kmu_bus_if,
+    input wire              launch_busy,
 
     VX_gbar_bus_if.master   gbar_bus_if,
 
@@ -76,6 +77,8 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         assign slice_ibuf_full[p] = slice_if[p].ibuf_full;
     end
 
+    wire busy_buf;
+
     // CTA dispatcher: lane p launches frontend slice p's warps
     wire [FW-1:0] cta_fire;
     wire [FW-1:0][NW_WIDTH-1:0] cta_wid;
@@ -98,6 +101,8 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .active_warps (active_warps),
         .warp_done    (cta_warp_done),
         .warp_done_wid(cta_warp_done_wid),
+        .sched_idle   (~busy_buf),
+        .launch_busy  (launch_busy),
         .cta_fire     (cta_fire),
         .cta_wid      (cta_wid),
         .cta_PC       (cta_PC),
@@ -285,7 +290,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     // active_warps is the slices' registered state, so a CTA launch shows there one cycle after
     // cta_fire; counting the launch itself keeps busy from dropping between the dispatcher going
     // idle and the launched warps becoming visible (a CTA launched in a single cycle).
-    wire busy_buf;
     `BUFFER_EX(busy_buf, (active_warps != 0 || (| cta_fire) || ~(&pending_warp_empty)), 1'b1, 1, 1);
     assign busy = busy_buf || cta_dispatcher_busy;
 

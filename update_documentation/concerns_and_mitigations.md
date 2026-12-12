@@ -58,6 +58,18 @@ Vortex checkout at `vortex/` (commit `ca18837bd`). Concerns are ordered so that 
 > and **clock gating of the SFU warp-control unit**, which narrows the 6a deviation (CSR unit,
 > `csr_fpu` and CTA context RAM remain ungated).
 
+> **Step 7 outcome (2026-12-12)** — details in `step7.md`: history-guided PG (**P1-C**) implemented
+> (`VX_CFG_PG_HISTORY_ENABLE`, new `VX_pg_history`): 8-entry LRU table keyed on `entry_r`, 4-bit N\*
+> + 2-bit confidence per domain, 13-bin idle-run histogram (count + length sum on the candidate
+> edges, exact vs the model), training FSM at launch end, θ = 2, ±1-bucket hysteresis, N\* = 0 →
+> start in PG then fallback. Launch epochs per core (5a) via a new `launch_busy` wire and the CTA
+> dispatcher's context-id change; every PG config powers down at launch end (5b) and pre-wakes at
+> launch (5c). Defaults moved to **ASAP7 SS 100 °C** (fallback/B3 N = 128, BET FPU/TCU/TFU =
+> 799/198/442), stall charged per wake = **WAKE_LAT + 1**. One table per PG controller. All runs
+> pass; `check_pgh.py` finds 0 mismatches vs `gating_model.py` over 147 launch records. History
+> differs from B3 only on relaunched kernels (single launches run on the fallback): `tfu` +0.80% vs
+> +2.22% cycles and `dogfood` 0.00% vs +0.15%, keeping the 1% stall cap that B3 exceeds.
+
 | # | Concern | Affects | Status |
 |---|---|---|---|
 | 1 | When the CG→PG decision is made (+ CG/PG sequencing and energy accounting) | §3.1, §3.3, §3.4, §4.1, §4.3 | **Decided: option B** (parameters TBD in step 4) |

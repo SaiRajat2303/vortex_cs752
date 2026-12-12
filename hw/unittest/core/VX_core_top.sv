@@ -261,6 +261,7 @@ module VX_core_top import VX_gpu_pkg::*;
     `endif
 
         .kmu_bus_if     (kmu_bus_if),
+        .launch_busy    (1'b0),
         .lsu_busy       (core_lsu_busy),
         .busy           (core_busy)
     );

@@ -64,6 +64,9 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // is the LLC (CP_ON_L2); tied off otherwise.
     VX_mem_bus_if.slave         cp_mem_if,
 
+    // a kernel launch may still deliver CTAs to this cluster
+    input wire                  launch_busy,
+
     // Status
     output wire                 busy
 );
@@ -427,6 +430,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     wire mmu_busy = 1'b0;
 `endif
 
+    wire socket_launch_busy;
     for (genvar socket_id = 0; socket_id < NUM_SOCKETS; ++socket_id) begin : g_sockets
 
         VX_socket #(
@@ -460,6 +464,8 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .kmu_bus_if     (per_socket_kmu_bus_if[socket_id +: 1]),
 
             .gbar_bus_if    (per_socket_gbar_bus_if[socket_id]),
+
+            .launch_busy    (socket_launch_busy),
 
             .busy           (per_socket_busy[socket_id])
         );
@@ -637,6 +643,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `else
     wire launch_link_busy = kmu_bus_if[0].valid | (|per_socket_kmu_valid);
 `endif
+    assign socket_launch_busy = launch_busy | launch_link_busy;
 
     wire busy_r;
 `ifdef EXT_GFX_ANY_ENABLE

@@ -104,7 +104,7 @@ import VX_tcu_pkg::*;
     // Power gating (VX_CFG_UNIT_PG_ENABLE) of the FPU and TCU units: while a unit is
     // powered down or waking, its reset is held and its dispatch handshakes are masked,
     // so the requests wait in the dispatcher.
-`define UNIT_CG(name, ex, busy, pg) \
+`define UNIT_CG(name, ex, busy, pg, bet) \
     wire name``_clk, name``_reset, name``_dispatch_ok; \
     wire [`VX_CFG_ISSUE_WIDTH-1:0] name``_cg_valid, name``_cg_start, name``_cg_end; \
     for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_``name``_cg_ports \
@@ -122,10 +122,12 @@ import VX_tcu_pkg::*;
         .PG           (pg), \
         .TIMEOUT      (`VX_CFG_PG_TIMEOUT), \
         .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT), \
-        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES) \
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES), \
+        .BET          (bet) \
     ) name``_cg ( \
         .clk         (clk), \
         .reset       (reset), \
+        .pg_epoch    (cta_bcast.pg_epoch), \
         .in_valid    (name``_cg_valid), \
         .in_start    (name``_cg_start), \
         .out_end     (name``_cg_end), \
@@ -147,17 +149,17 @@ import VX_tcu_pkg::*;
     // keeps the LSU clocked, a pending response keeps the TCU clocked.
     wire tcu_lsu_req_active, tcu_lsu_rsp_active;
 
-    `UNIT_CG(alu, EX_ALU, 1'b0, 0);
+    `UNIT_CG(alu, EX_ALU, 1'b0, 0, 0);
     `UNUSED_VAR ({alu_reset, alu_dispatch_ok})
     // The LSU keeps memory requests and stores pending after commit.
-    `UNIT_CG(lsu, EX_LSU, ((| lsu_busy) || tcu_lsu_req_active), 0);
+    `UNIT_CG(lsu, EX_LSU, ((| lsu_busy) || tcu_lsu_req_active), 0, 0);
     `UNUSED_VAR ({lsu_reset, lsu_dispatch_ok})
 `ifdef VX_CFG_EXT_F_ENABLE
-    `UNIT_CG(fpu, EX_FPU, fpu_csr_write_pending, 1);
+    `UNIT_CG(fpu, EX_FPU, fpu_csr_write_pending, 1, `VX_CFG_PG_BET_FPU);
     `PG_DISPATCH(fpu, EX_FPU)
 `endif
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    `UNIT_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1);
+    `UNIT_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1, `VX_CFG_PG_BET_TCU);
     `PG_DISPATCH(tcu, EX_TCU)
 `else
     `UNUSED_VAR (tcu_lsu_rsp_active)

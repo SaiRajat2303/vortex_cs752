@@ -23,25 +23,32 @@
 // combinational in the dispatch valid: VX_clockgate samples it while clk is low, so
 // the edge that captures a new dispatch is passed and waking costs no cycle.
 //
-// Power gating (PG = 1): after TIMEOUT consecutive idle cycles (nothing dispatched,
-// in flight or pending) the domain powers down. While powered down and while waking
-// its clock is off, its reset is held and dispatch_ok is low, so the dispatcher's
-// request waits. A dispatch request starts the wake-up: WAKE_LAT cycles, the last
-// RESET_CYCLES of them with the clock running so the domain's synchronous resets
-// take effect (its state is lost, as after a power-up), then the domain is on again.
-// The controller runs on the free clock.
+// Power gating (PG = 1): after a timeout of consecutive idle cycles (nothing
+// dispatched, in flight or pending) the domain powers down. While powered down and
+// while waking its clock is off, its reset is held and dispatch_ok is low, so the
+// dispatcher's request waits. A dispatch request starts the wake-up: WAKE_LAT cycles,
+// the last RESET_CYCLES of them with the clock running so the domain's synchronous
+// resets take effect (its state is lost, as after a power-up), then the domain is on
+// again. At the end of a kernel launch on the core the domain powers down once idle;
+// at a launch it is woken ahead of demand, unless the history (VX_pg_history, with
+// VX_CFG_PG_HISTORY_ENABLE) says to start the launch powered down. The timeout is
+// TIMEOUT, or the history's choice for the running kernel. The controller runs on
+// the free clock.
 
-module VX_unit_cg #(
+module VX_unit_cg import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter NUM_PORTS    = 1,
     parameter CTR_W        = 10,
     parameter PG           = 0,
-    parameter TIMEOUT      = 64,
+    parameter TIMEOUT      = 128,
     parameter WAKE_LAT     = 20,
-    parameter RESET_CYCLES = 8
+    parameter RESET_CYCLES = 8,
+    parameter BET          = 799     // break-even idle time, for the history
 ) (
     input  wire                 clk,
     input  wire                 reset,
+
+    input  pg_epoch_t           pg_epoch,     // kernel launches on the core
 
     input  wire [NUM_PORTS-1:0] in_valid,     // dispatch request (before dispatch_ok)
     input  wire [NUM_PORTS-1:0] in_start,     // dispatch fire with sop
@@ -81,30 +88,76 @@ module VX_unit_cg #(
         `STATIC_ASSERT(RESET_CYCLES >= 1, ("at least one reset cycle"))
 
         localparam S_ON = 2'd0, S_PG = 2'd1, S_WAKE = 2'd2;
-        localparam IDLE_W = `CLOG2(TIMEOUT + 1) + 1;
+        localparam TO_W   = 16;
         localparam WAKE_W = `CLOG2(WAKE_LAT + 1) + 1;
 
-        reg [1:0]        state;
-        reg [IDLE_W-1:0] idle_cnt;
-        reg [WAKE_W-1:0] wake_cnt;
+        wire [TO_W-1:0] timeout;
+        wire            timeout_never;
+        wire            launch_valid;
+        wire            launch_stay;
 
-        wire go_pg = (state == S_ON) && ~active && (idle_cnt >= IDLE_W'(TIMEOUT));
+    `ifdef VX_CFG_PG_HISTORY_ENABLE
+        VX_pg_history #(
+            .INSTANCE_ID (INSTANCE_ID),
+            .BET         (BET),
+            .FALLBACK    (TIMEOUT),
+            .STALL       (WAKE_LAT + 1),
+            .CAP_PCT     (`VX_CFG_PG_CAP_PCT),
+            .ENTRIES     (`VX_CFG_PG_HIST_ENTRIES),
+            .THETA       (`VX_CFG_PG_THETA),
+            .TO_W        (TO_W)
+        ) history (
+            .clk           (clk),
+            .reset         (reset),
+            .pg_epoch      (pg_epoch),
+            .active        (active),
+            .timeout       (timeout),
+            .timeout_never (timeout_never),
+            .launch_valid  (launch_valid),
+            .launch_stay   (launch_stay)
+        );
+    `else
+        `UNUSED_PARAM (BET)
+        `UNUSED_VAR (pg_epoch.entry)
+        assign timeout       = TO_W'(TIMEOUT);
+        assign timeout_never = 1'b0;
+        assign launch_valid  = pg_epoch.start;
+        assign launch_stay   = 1'b0;
+    `endif
+        `STATIC_ASSERT (TIMEOUT < (1 << TO_W), ("TIMEOUT does not fit"))
+
+        reg [1:0]        state;
+        reg [TO_W-1:0]   idle_cnt;
+        reg [WAKE_W-1:0] wake_cnt;
+        reg              force_pg;     // power down once idle (launch end, or stay)
+
+        wire go_pg = (state == S_ON) && ~active
+                  && (force_pg || (~timeout_never && (idle_cnt >= timeout)));
+        wire prewake = launch_valid && ~launch_stay && (state == S_PG) && ~demand;
 
         always @(posedge clk) begin
             if (reset) begin
                 state    <= S_ON;
                 idle_cnt <= '0;
                 wake_cnt <= '0;
+                force_pg <= 1'b0;
             end else begin
+                if (launch_valid) begin
+                    force_pg <= launch_stay;
+                end else if (pg_epoch.finish) begin
+                    force_pg <= 1'b1;
+                end else if (go_pg || (state != S_ON)) begin
+                    force_pg <= 1'b0;
+                end
                 case (state)
                 S_ON: begin
                     if (go_pg) begin
                         state <= S_PG;
                     end
-                    idle_cnt <= active ? '0 : ((idle_cnt >= IDLE_W'(TIMEOUT)) ? idle_cnt : idle_cnt + IDLE_W'(1));
+                    idle_cnt <= active ? '0 : ((& idle_cnt) ? idle_cnt : idle_cnt + TO_W'(1));
                 end
                 S_PG: begin
-                    if (demand) begin
+                    if (demand || prewake) begin
                         state    <= S_WAKE;
                         wake_cnt <= WAKE_W'(WAKE_LAT - 1);
                     end
@@ -129,26 +182,35 @@ module VX_unit_cg #(
         assign wake_reset = (state == S_WAKE) && (wake_cnt < WAKE_W'(RESET_CYCLES));
 
     `ifdef SIMULATION
-        reg [63:0] pg_cycles, wake_cycles, pg_entries, stall_cycles;
+        reg [63:0] pg_cycles, wake_cycles, pg_entries, stall_cycles, prewakes;
         always @(posedge clk) begin
             if (reset) begin
                 pg_cycles    <= '0;
                 wake_cycles  <= '0;
                 pg_entries   <= '0;
                 stall_cycles <= '0;
+                prewakes     <= '0;
             end else begin
                 pg_cycles    <= pg_cycles + 64'(state == S_PG);
                 wake_cycles  <= wake_cycles + 64'(state == S_WAKE);
                 pg_entries   <= pg_entries + 64'(go_pg);
                 stall_cycles <= stall_cycles + 64'(demand && (state != S_ON));
+                prewakes     <= prewakes + 64'(prewake);
             end
         end
         final begin
-            $display("PG: %s pg=%0d waking=%0d entries=%0d stall=%0d timeout=%0d wake_lat=%0d",
-                INSTANCE_ID, pg_cycles, wake_cycles, pg_entries, stall_cycles, TIMEOUT, WAKE_LAT);
+        `ifdef VX_CFG_PG_HISTORY_ENABLE
+            $display("PG: %s pg=%0d waking=%0d entries=%0d stall=%0d prewakes=%0d timeout=hist fallback=%0d wake_lat=%0d",
+                INSTANCE_ID, pg_cycles, wake_cycles, pg_entries, stall_cycles, prewakes, TIMEOUT, WAKE_LAT);
+        `else
+            $display("PG: %s pg=%0d waking=%0d entries=%0d stall=%0d prewakes=%0d timeout=%0d wake_lat=%0d",
+                INSTANCE_ID, pg_cycles, wake_cycles, pg_entries, stall_cycles, prewakes, TIMEOUT, WAKE_LAT);
+        `endif
         end
     `endif
     end else begin : g_no_pg
+        `UNUSED_PARAM (BET)
+        `UNUSED_VAR (pg_epoch)
         assign powered_on = 1'b1;
         assign wake_reset = 1'b0;
     end
@@ -157,6 +219,8 @@ module VX_unit_cg #(
     `UNUSED_PARAM (TIMEOUT)
     `UNUSED_PARAM (WAKE_LAT)
     `UNUSED_PARAM (RESET_CYCLES)
+    `UNUSED_PARAM (BET)
+    `UNUSED_VAR (pg_epoch)
     assign powered_on = 1'b1;
     assign wake_reset = 1'b0;
 `endif
@@ -199,6 +263,8 @@ module VX_unit_cg #(
     `UNUSED_PARAM (TIMEOUT)
     `UNUSED_PARAM (WAKE_LAT)
     `UNUSED_PARAM (RESET_CYCLES)
+    `UNUSED_PARAM (BET)
+    `UNUSED_VAR (pg_epoch)
     `UNUSED_VAR (in_valid)
     `UNUSED_VAR (in_start)
     `UNUSED_VAR (out_end)

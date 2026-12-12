@@ -30,6 +30,10 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     input wire [`VX_CFG_NUM_WARPS-1:0] active_warps,
     input wire                      warp_done,
     input wire [NW_WIDTH-1:0]       warp_done_wid,
+    input wire                      sched_idle,     // no warp active or pending
+
+    // a launch may still deliver CTAs to this core
+    input wire                      launch_busy,
 
     // to scheduler (one warp per lane per cycle)
     output wire [NUM_LANES-1:0]     cta_fire,
@@ -1019,6 +1023,39 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     assign cta_bcast.ctx_write  = cta_ctx_write;
     assign cta_bcast.ctx_waddr  = cta_ctx_waddr;
     assign cta_bcast.ctx_wdata  = cta_ctx_wdata;
+
+`ifdef VX_CFG_UNIT_PG_ENABLE
+    // Power-gating launch epochs: a launch starts on the core's first CTA of a new
+    // context (or the first CTA after the previous epoch ended) and ends once the
+    // core is drained and no CTA of it can still arrive.
+    reg epoch_active_r, epoch_start_r, epoch_finish_r;
+    wire epoch_launch = (state == IDLE) && kmu_bus_if_fire
+                     && (~epoch_active_r || (kmu_req.ctx_id != cur_ctx_id_r));
+    wire epoch_drained = epoch_active_r && ~epoch_launch && (state == IDLE)
+                      && sched_idle && ~launch_busy && ~kmu_bus_if.valid;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            epoch_active_r <= 1'b0;
+            epoch_start_r  <= 1'b0;
+            epoch_finish_r <= 1'b0;
+        end else begin
+            epoch_start_r  <= epoch_launch;
+            epoch_finish_r <= epoch_drained || (epoch_launch && epoch_active_r);
+            if (epoch_launch) begin
+                epoch_active_r <= 1'b1;
+            end else if (epoch_drained) begin
+                epoch_active_r <= 1'b0;
+            end
+        end
+    end
+    // entry_r is latched with the accept, so it holds the new kernel with start
+    assign cta_bcast.pg_epoch.start  = epoch_start_r;
+    assign cta_bcast.pg_epoch.finish = epoch_finish_r;
+    assign cta_bcast.pg_epoch.entry  = entry_r;
+`else
+    `UNUSED_VAR ({sched_idle, launch_busy})
+    assign cta_bcast.pg_epoch = '0;
+`endif
 
 `ifdef DBG_TRACE_PIPELINE
     // Pipeline warp_done_wid alongside the retirement chain for trace logging.

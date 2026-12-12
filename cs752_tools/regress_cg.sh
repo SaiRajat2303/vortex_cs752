@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run cases on rtlsim with core perf counters; writes <out>/summary.txt (pass, cycles) and
-# <out>/cg.txt (the CG:/PG: lines of VX_unit_cg). Usage (any shell): regress_cg.sh <build> <case_file> <out>
+# <out>/cg.txt (the CG:/PG: lines of VX_unit_cg, PGH:/PGHS: of VX_pg_history). Usage (any shell): regress_cg.sh <build> <case_file> <out>
 set -u
 : "${VORTEX_TOOLDIR:?source the environment script first}"
 BUILD=$1; CASES=$2; OUT=$3
@@ -21,6 +21,6 @@ while IFS='|' read -r id app cfg args; do
   fi
   cyc=$(grep -E "^PERF: instrs=" "$log" | tail -1)
   echo "$id|rc=$rc|$res|$cyc" >> "$OUT/summary.txt"
-  grep -E "^(CG|PG):" "$log" | sed "s/^/$id|/" >> "$OUT/cg.txt"
+  grep -E "^(CG|PG|PGH|PGHS):" "$log" | sed "s/^/$id|/" >> "$OUT/cg.txt"
 done < "$CASES"
 echo DONE >> "$OUT/summary.txt"

@@ -160,6 +160,7 @@ module VX_sfu_block import VX_gpu_pkg::*; #(
     ) wctl_cg (
         .clk         (clk),
         .reset       (reset),
+        .pg_epoch    (cta_bcast.pg_epoch),
         .in_valid    (pe_execute_if[PE_IDX_WCTL].valid),
         .in_start    (pe_execute_if[PE_IDX_WCTL].valid && pe_execute_if[PE_IDX_WCTL].ready),
         .out_end     (pe_result_if[PE_IDX_WCTL].valid && pe_result_if[PE_IDX_WCTL].ready),
@@ -295,10 +296,12 @@ module VX_sfu_block import VX_gpu_pkg::*; #(
         .PG           (1),
         .TIMEOUT      (`VX_CFG_PG_TIMEOUT),
         .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT),
-        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES)
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES),
+        .BET          (`VX_CFG_PG_BET_TFU)
     ) tfu_cg (
         .clk         (clk),
         .reset       (reset),
+        .pg_epoch    (cta_bcast.pg_epoch),
         .in_valid    (pe_execute_if[PE_IDX_TFU].valid),
         .in_start    (pe_execute_if[PE_IDX_TFU].valid && pe_execute_if[PE_IDX_TFU].ready),
         .out_end     (pe_result_if[PE_IDX_TFU].valid && pe_result_if[PE_IDX_TFU].ready),
