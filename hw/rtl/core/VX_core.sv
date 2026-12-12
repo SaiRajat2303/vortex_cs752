@@ -74,6 +74,9 @@ import VX_tcu_pkg::*;
     // Global barrier
     VX_gbar_bus_if.master   gbar_bus_if,
 
+    // a kernel launch may still deliver CTAs to this core
+    input wire              launch_busy,
+
     // Status: the core's own busy, and each LSU block's memory path busy
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] lsu_busy,
     output wire             busy
@@ -318,6 +321,7 @@ import VX_tcu_pkg::*;
         .committed_warps(committed_warps),
         .cta_bcast      (cta_bcast),
         .kmu_bus_if     (kmu_bus_if),
+        .launch_busy    (launch_busy),
         .gbar_bus_if    (gbar_bus_if),
         .cycles         (sched_cycles),
         .instret        (sched_instret),

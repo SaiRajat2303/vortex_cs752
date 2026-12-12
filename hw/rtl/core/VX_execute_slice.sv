@@ -93,6 +93,68 @@ import VX_tcu_pkg::*;
 `endif
     `SCOPE_IO_SWITCH (SCOPE_COUNT);
 
+    // Unit-level clock gating (VX_CFG_UNIT_CG_ENABLE): each execution block gets a
+    // clock held while the slice has nothing dispatched to it or in flight in it. The
+    // lane dispatch/gather adapters stay on clk; an instruction buffered there already
+    // counts as in flight. Without the option each block clock is clk.
+    // Power gating (VX_CFG_UNIT_PG_ENABLE) of the FPU and TCU blocks: while a block is
+    // powered down or waking, its reset is held and its dispatch handshake is masked,
+    // so the request waits in the dispatcher.
+`define BLOCK_CG(name, ex, busy, pg, bet) \
+    wire name``_clk, name``_reset, name``_dispatch_ok; \
+    VX_unit_cg #( \
+        .INSTANCE_ID  (`SFORMATF(("%s-%s-cg", INSTANCE_ID, `"name`"))), \
+        .PG           (pg), \
+        .TIMEOUT      (`VX_CFG_PG_TIMEOUT), \
+        .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT), \
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES), \
+        .BET          (bet) \
+    ) name``_cg ( \
+        .clk         (clk), \
+        .reset       (reset), \
+        .pg_epoch    (cta_bcast.pg_epoch), \
+        .in_valid    (dispatch_if[ex].valid), \
+        .in_start    (dispatch_if[ex].valid && dispatch_if[ex].ready && dispatch_if[ex].data.sop), \
+        .out_end     (commit_if[ex].valid && commit_if[ex].ready && commit_if[ex].data.eop), \
+        .busy_in     (busy), \
+        .clk_out     (name``_clk), \
+        .reset_out   (name``_reset), \
+        .dispatch_ok (name``_dispatch_ok) \
+    )
+
+`define PG_DISPATCH(name, ex) \
+    VX_dispatch_if name``_pg_dispatch_if[1](); \
+    assign name``_pg_dispatch_if[0].valid = dispatch_if[ex].valid && name``_dispatch_ok; \
+    assign name``_pg_dispatch_if[0].data  = dispatch_if[ex].data; \
+    assign dispatch_if[ex].ready = name``_pg_dispatch_if[0].ready && name``_dispatch_ok
+
+    // The TCU block's metadata loads (TCU_META_ENABLE) go through the LSU: a TCU
+    // request keeps the LSU clocked, a pending response keeps the TCU clocked.
+    wire tcu_lsu_req_active, tcu_lsu_rsp_active;
+`ifdef VX_CFG_EXT_F_ENABLE
+    // The FPU block registers its fflags write to the CSR file; the write is pending
+    // until the block's next clock edge clears it.
+    wire fpu_csr_write_pending;
+`endif
+
+    `BLOCK_CG(alu, EX_ALU, 1'b0, 0, 0);
+    `UNUSED_VAR ({alu_reset, alu_dispatch_ok})
+    // The LSU keeps memory requests and stores pending after commit.
+    `BLOCK_CG(lsu, EX_LSU, (lsu_busy || tcu_lsu_req_active), 0, 0);
+    `UNUSED_VAR ({lsu_reset, lsu_dispatch_ok})
+`ifdef VX_CFG_EXT_F_ENABLE
+    `BLOCK_CG(fpu, EX_FPU, fpu_csr_write_pending, 1, `VX_CFG_PG_BET_FPU);
+    `PG_DISPATCH(fpu, EX_FPU);
+`endif
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    `BLOCK_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1, `VX_CFG_PG_BET_TCU);
+    `PG_DISPATCH(tcu, EX_TCU);
+`else
+    `UNUSED_VAR (tcu_lsu_rsp_active)
+`endif
+`undef PG_DISPATCH
+`undef BLOCK_CG
+
     // ALU
 
     VX_execute_if #(
@@ -122,7 +184,7 @@ import VX_tcu_pkg::*;
         .NUM_LANES   (`VX_CFG_NUM_ALU_LANES),
         .PARTIAL_BW  (ALU_PARTIAL_BW)
     ) alu_block (
-        .clk           (clk),
+        .clk           (alu_clk),
         .reset         (reset),
         .block_idx     (slice_id),
         .execute_if    (alu_execute_if[0]),
@@ -168,13 +230,18 @@ import VX_tcu_pkg::*;
 `ifdef TCU_META_ENABLE
     // the TCU block's metadata loads go through this slice's LSU scheduler
     VX_lsu_sched_if lsu_tcu_mem_if();
+    assign tcu_lsu_req_active = lsu_tcu_mem_if.req_valid;
+    assign tcu_lsu_rsp_active = lsu_tcu_mem_if.rsp_valid;
+`else
+    assign tcu_lsu_req_active = 1'b0;
+    assign tcu_lsu_rsp_active = 1'b0;
 `endif
 
     VX_lsu_block #(
         .INSTANCE_ID (`SFORMATF(("%s-lsu%s", INSTANCE_ID, SLICE_STR)))
     ) lsu_block (
         `SCOPE_IO_BIND  (0)
-        .clk              (clk),
+        .clk              (lsu_clk),
         .reset            (reset),
         .core_id          (core_id),
         .execute_if       (lsu_execute_if[0]),
@@ -286,6 +353,7 @@ import VX_tcu_pkg::*;
 
 `ifdef VX_CFG_EXT_F_ENABLE
     VX_fpu_csr_if fpu_csr_if[1]();
+    assign fpu_csr_write_pending = fpu_csr_if[0].write_enable;
 
     VX_execute_if #(
         .data_t (fpu_execute_t)
@@ -304,7 +372,7 @@ import VX_tcu_pkg::*;
         .clk        (clk),
         .reset      (reset),
         .port_base  (slice_id),
-        .dispatch_if(dispatch_if[EX_FPU +: 1]),
+        .dispatch_if(fpu_pg_dispatch_if),
         .execute_if (fpu_execute_if)
     );
 
@@ -313,8 +381,8 @@ import VX_tcu_pkg::*;
         .NUM_LANES   (`VX_CFG_NUM_FPU_LANES),
         .PARTIAL_BW  (FPU_PARTIAL_BW)
     ) fpu_block (
-        .clk        (clk),
-        .reset      (reset),
+        .clk        (fpu_clk),
+        .reset      (fpu_reset),
         .block_idx  (slice_id),
         .execute_if (fpu_execute_if[0]),
         .result_if  (fpu_result_if[0]),
@@ -368,7 +436,7 @@ import VX_tcu_pkg::*;
         .clk        (clk),
         .reset      (reset),
         .port_base  (slice_id),
-        .dispatch_if(dispatch_if[EX_TCU +: 1]),
+        .dispatch_if(tcu_pg_dispatch_if),
         .execute_if (tcu_execute_if)
     );
 
@@ -377,8 +445,8 @@ import VX_tcu_pkg::*;
         .BLOCK_STR   (SLICE_STR)
     ) tcu_block (
         `SCOPE_IO_BIND (1)
-        .clk              (clk),
-        .reset            (reset),
+        .clk              (tcu_clk),
+        .reset            (tcu_reset),
     `ifdef VX_CFG_TCU_WGMMA_ENABLE
         .exec_valid       (tcu_exec_valid),
         .exec_ready       (tcu_exec_ready),

@@ -59,6 +59,9 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // Global barrier
     VX_gbar_bus_if.master   gbar_bus_if,
 
+    // a kernel launch may still deliver CTAs to this socket
+    input wire              launch_busy,
+
     // Status
     output wire             busy
 );
@@ -1069,6 +1072,8 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     end
 `endif
 
+    wire core_launch_busy;
+
     // Generate all cores
     for (genvar core_id = 0; core_id < `VX_CFG_SOCKET_SIZE; ++core_id) begin : g_cores
         /*
@@ -1134,6 +1139,8 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .gbar_bus_if    (per_core_gbar_bus_if[core_id]),
 
+            .launch_busy    (core_launch_busy),
+
             .lsu_busy       (per_core_lsu_busy[core_id]),
             .busy           (per_core_busy[core_id])
         );
@@ -1151,6 +1158,7 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         assign per_core_kmu_valid[i] = per_core_kmu_bus_if[i].valid;
         assign per_core_kmu_fire[i]  = per_core_kmu_bus_if[i].valid && per_core_kmu_bus_if[i].ready;
     end
+    assign core_launch_busy = launch_busy | (| per_core_kmu_valid);
 `ifdef VX_CFG_VM_ENABLE
     wire mmu_busy = ~(socket_mmu_drained && unit_mmu_drained);
 `else

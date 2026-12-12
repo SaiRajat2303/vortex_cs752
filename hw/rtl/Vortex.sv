@@ -481,6 +481,8 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
 
             .cp_mem_if          (per_cluster_cp_mem_if[cluster_id]),
 
+            .launch_busy        (kmu_busy | per_cluster_kmu_bus_if[cluster_id].valid),
+
             .busy               (per_cluster_busy[cluster_id])
         );
     end

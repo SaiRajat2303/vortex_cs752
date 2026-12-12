@@ -88,12 +88,89 @@ import VX_tcu_pkg::*;
 
 `ifdef VX_CFG_EXT_F_ENABLE
     VX_fpu_csr_if fpu_csr_if[`VX_CFG_NUM_FPU_BLOCKS]();
+    // The FPU blocks register their fflags writes to the CSR file; a write is pending
+    // until the unit's next clock edge clears it.
+    wire fpu_csr_write_pending;
+    wire [`VX_CFG_NUM_FPU_BLOCKS-1:0] fpu_csr_write_enables;
+    for (genvar i = 0; i < `VX_CFG_NUM_FPU_BLOCKS; ++i) begin : g_fpu_csr_pending
+        assign fpu_csr_write_enables[i] = fpu_csr_if[i].write_enable;
+    end
+    assign fpu_csr_write_pending = (| fpu_csr_write_enables);
 `endif
+
+    // Unit-level clock gating (VX_CFG_UNIT_CG_ENABLE): one gated clock per unit, held
+    // while the unit has nothing dispatched or in flight. Without the option each
+    // unit clock is clk.
+    // Power gating (VX_CFG_UNIT_PG_ENABLE) of the FPU and TCU units: while a unit is
+    // powered down or waking, its reset is held and its dispatch handshakes are masked,
+    // so the requests wait in the dispatcher.
+`define UNIT_CG(name, ex, busy, pg, bet) \
+    wire name``_clk, name``_reset, name``_dispatch_ok; \
+    wire [`VX_CFG_ISSUE_WIDTH-1:0] name``_cg_valid, name``_cg_start, name``_cg_end; \
+    for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_``name``_cg_ports \
+        assign name``_cg_valid[i] = dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].valid; \
+        assign name``_cg_start[i] = dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].valid \
+                                 && dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].ready \
+                                 && dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].data.sop; \
+        assign name``_cg_end[i]   = commit_if[ex * `VX_CFG_ISSUE_WIDTH + i].valid \
+                                 && commit_if[ex * `VX_CFG_ISSUE_WIDTH + i].ready \
+                                 && commit_if[ex * `VX_CFG_ISSUE_WIDTH + i].data.eop; \
+    end \
+    VX_unit_cg #( \
+        .INSTANCE_ID  (`SFORMATF(("%s-%s-cg", INSTANCE_ID, `"name`"))), \
+        .NUM_PORTS    (`VX_CFG_ISSUE_WIDTH), \
+        .PG           (pg), \
+        .TIMEOUT      (`VX_CFG_PG_TIMEOUT), \
+        .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT), \
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES), \
+        .BET          (bet) \
+    ) name``_cg ( \
+        .clk         (clk), \
+        .reset       (reset), \
+        .pg_epoch    (cta_bcast.pg_epoch), \
+        .in_valid    (name``_cg_valid), \
+        .in_start    (name``_cg_start), \
+        .out_end     (name``_cg_end), \
+        .busy_in     (busy), \
+        .clk_out     (name``_clk), \
+        .reset_out   (name``_reset), \
+        .dispatch_ok (name``_dispatch_ok) \
+    )
+
+`define PG_DISPATCH(name, ex) \
+    VX_dispatch_if name``_pg_dispatch_if[`VX_CFG_ISSUE_WIDTH](); \
+    for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_``name``_pg_dispatch \
+        assign name``_pg_dispatch_if[i].valid = dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].valid && name``_dispatch_ok; \
+        assign name``_pg_dispatch_if[i].data  = dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].data; \
+        assign dispatch_if[ex * `VX_CFG_ISSUE_WIDTH + i].ready = name``_pg_dispatch_if[i].ready && name``_dispatch_ok; \
+    end
+
+    // The TCU's metadata loads (TCU_META_ENABLE) go through the LSU: a TCU request
+    // keeps the LSU clocked, a pending response keeps the TCU clocked.
+    wire tcu_lsu_req_active, tcu_lsu_rsp_active;
+
+    `UNIT_CG(alu, EX_ALU, 1'b0, 0, 0);
+    `UNUSED_VAR ({alu_reset, alu_dispatch_ok})
+    // The LSU keeps memory requests and stores pending after commit.
+    `UNIT_CG(lsu, EX_LSU, ((| lsu_busy) || tcu_lsu_req_active), 0, 0);
+    `UNUSED_VAR ({lsu_reset, lsu_dispatch_ok})
+`ifdef VX_CFG_EXT_F_ENABLE
+    `UNIT_CG(fpu, EX_FPU, fpu_csr_write_pending, 1, `VX_CFG_PG_BET_FPU);
+    `PG_DISPATCH(fpu, EX_FPU)
+`endif
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    `UNIT_CG(tcu, EX_TCU, tcu_lsu_rsp_active, 1, `VX_CFG_PG_BET_TCU);
+    `PG_DISPATCH(tcu, EX_TCU)
+`else
+    `UNUSED_VAR (tcu_lsu_rsp_active)
+`endif
+`undef PG_DISPATCH
+`undef UNIT_CG
 
     VX_alu_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-alu", INSTANCE_ID)))
     ) alu_unit (
-        .clk            (clk),
+        .clk            (alu_clk),
         .reset          (reset),
         .dispatch_if    (dispatch_if[EX_ALU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if      (commit_if[EX_ALU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
@@ -108,13 +185,23 @@ import VX_tcu_pkg::*;
 `ifdef TCU_META_ENABLE
     // TCU_LD memory clients of the LSU blocks' schedulers
     VX_lsu_sched_if lsu_tcu_mem_if [`VX_CFG_NUM_LSU_BLOCKS]();
+    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] tcu_lsu_req_valid, tcu_lsu_rsp_valid;
+    for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_tcu_lsu_active
+        assign tcu_lsu_req_valid[i] = lsu_tcu_mem_if[i].req_valid;
+        assign tcu_lsu_rsp_valid[i] = lsu_tcu_mem_if[i].rsp_valid;
+    end
+    assign tcu_lsu_req_active = (| tcu_lsu_req_valid);
+    assign tcu_lsu_rsp_active = (| tcu_lsu_rsp_valid);
+`else
+    assign tcu_lsu_req_active = 1'b0;
+    assign tcu_lsu_rsp_active = 1'b0;
 `endif
 
     VX_lsu_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-lsu", INSTANCE_ID)))
     ) lsu_unit (
         `SCOPE_IO_BIND  (0)
-        .clk             (clk),
+        .clk             (lsu_clk),
         .reset           (reset),
         .core_id         (core_id),
         .dispatch_if         (dispatch_if[EX_LSU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
@@ -141,9 +228,9 @@ import VX_tcu_pkg::*;
     VX_fpu_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-fpu", INSTANCE_ID)))
     ) fpu_unit (
-        .clk            (clk),
-        .reset          (reset),
-        .dispatch_if    (dispatch_if[EX_FPU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
+        .clk            (fpu_clk),
+        .reset          (fpu_reset),
+        .dispatch_if    (fpu_pg_dispatch_if),
         .commit_if      (commit_if[EX_FPU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .fpu_csr_if     (fpu_csr_if)
     );
@@ -154,8 +241,8 @@ import VX_tcu_pkg::*;
         .INSTANCE_ID (`SFORMATF(("%s-tcu", INSTANCE_ID)))
     ) tcu_unit (
         `SCOPE_IO_BIND  (1)
-        .clk              (clk),
-        .reset            (reset),
+        .clk              (tcu_clk),
+        .reset            (tcu_reset),
     `ifdef VX_CFG_TCU_WGMMA_ENABLE
         .exec_valid       (tcu_exec_valid),
         .exec_ready       (tcu_exec_ready),
@@ -167,7 +254,7 @@ import VX_tcu_pkg::*;
     `ifdef TCU_META_ENABLE
         .tcu_mem_if       (lsu_tcu_mem_if),
     `endif
-        .dispatch_if      (dispatch_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
+        .dispatch_if      (tcu_pg_dispatch_if),
         .commit_if        (commit_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH])
     );
 `endif

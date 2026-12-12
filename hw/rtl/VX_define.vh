@@ -120,6 +120,18 @@
     `endif
 `endif
 
+`ifdef VX_CFG_UNIT_PG_ENABLE
+    `ifndef VX_CFG_UNIT_CG_ENABLE
+        `error "VX_CFG_UNIT_PG_ENABLE requires VX_CFG_UNIT_CG_ENABLE"
+    `endif
+`endif
+
+`ifdef VX_CFG_PG_HISTORY_ENABLE
+    `ifndef VX_CFG_UNIT_PG_ENABLE
+        `error "VX_CFG_PG_HISTORY_ENABLE requires VX_CFG_UNIT_PG_ENABLE"
+    `endif
+`endif
+
 `ifdef VX_CFG_EXT_ZFHMIN_ENABLE
     `ifndef VX_CFG_EXT_F_ENABLE
         `error "VX_CFG_EXT_ZFHMIN_ENABLE requires VX_CFG_EXT_F_ENABLE"

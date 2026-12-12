@@ -123,6 +123,8 @@ module VX_cta_dispatch_top import VX_gpu_pkg::*;
         .active_warps  (active_warps),
         .warp_done     (warp_done),
         .warp_done_wid (warp_done_wid),
+        .sched_idle    (1'b0),
+        .launch_busy   (1'b0),
         .cta_fire      (cta_fire),
         .cta_wid       (cta_wid),
         .cta_PC        (cta_PC),

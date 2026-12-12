@@ -146,11 +146,36 @@ module VX_sfu_block import VX_gpu_pkg::*; #(
         .result_in_if   (pe_result_if)
     );
 
+    // Unit-level clock gating of the warp control unit (clock gating only: it holds
+    // warp state). One result per accepted execute packet; its warp-control and
+    // shared-unit handshakes keep it clocked while they are pending.
+    wire wctl_clk, wctl_reset, wctl_dispatch_ok;
+    wire wctl_busy = warp_ctl_if.tmc_valid   || warp_ctl_if.split_valid
+                  || warp_ctl_if.sjoin_valid || warp_ctl_if.wsync_valid
+                  || warp_shared_if.req_valid || warp_shared_if.rsp_valid;
+
+    VX_unit_cg #(
+        .INSTANCE_ID (`SFORMATF(("%s-wctl-cg", INSTANCE_ID))),
+        .PG          (0)
+    ) wctl_cg (
+        .clk         (clk),
+        .reset       (reset),
+        .pg_epoch    (cta_bcast.pg_epoch),
+        .in_valid    (pe_execute_if[PE_IDX_WCTL].valid),
+        .in_start    (pe_execute_if[PE_IDX_WCTL].valid && pe_execute_if[PE_IDX_WCTL].ready),
+        .out_end     (pe_result_if[PE_IDX_WCTL].valid && pe_result_if[PE_IDX_WCTL].ready),
+        .busy_in     (wctl_busy),
+        .clk_out     (wctl_clk),
+        .reset_out   (wctl_reset),
+        .dispatch_ok (wctl_dispatch_ok)
+    );
+    `UNUSED_VAR ({wctl_reset, wctl_dispatch_ok})
+
     VX_wctl_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-wctl", INSTANCE_ID))),
         .NUM_LANES   (NUM_LANES)
     ) wctl_unit (
-        .clk            (clk),
+        .clk            (wctl_clk),
         .reset          (reset),
         .execute_if     (pe_execute_if[PE_IDX_WCTL]),
         .warp_shared_if (warp_shared_if),
@@ -262,13 +287,44 @@ module VX_sfu_block import VX_gpu_pkg::*; #(
 `endif
 
 `ifdef VX_CFG_EXT_TFU_ENABLE
+    // Unit-level clock gating, and power gating (VX_CFG_UNIT_PG_ENABLE), of the TFU: one
+    // result per accepted execute packet. While the TFU is powered down or waking its
+    // reset is held and its execute handshake is masked, so the request waits.
+    wire tfu_clk, tfu_reset, tfu_dispatch_ok;
+    VX_unit_cg #(
+        .INSTANCE_ID  (`SFORMATF(("%s-tfu-cg", INSTANCE_ID))),
+        .PG           (1),
+        .TIMEOUT      (`VX_CFG_PG_TIMEOUT),
+        .WAKE_LAT     (`VX_CFG_PG_WAKE_LAT),
+        .RESET_CYCLES (`VX_CFG_PG_RESET_CYCLES),
+        .BET          (`VX_CFG_PG_BET_TFU)
+    ) tfu_cg (
+        .clk         (clk),
+        .reset       (reset),
+        .pg_epoch    (cta_bcast.pg_epoch),
+        .in_valid    (pe_execute_if[PE_IDX_TFU].valid),
+        .in_start    (pe_execute_if[PE_IDX_TFU].valid && pe_execute_if[PE_IDX_TFU].ready),
+        .out_end     (pe_result_if[PE_IDX_TFU].valid && pe_result_if[PE_IDX_TFU].ready),
+        .busy_in     (1'b0),
+        .clk_out     (tfu_clk),
+        .reset_out   (tfu_reset),
+        .dispatch_ok (tfu_dispatch_ok)
+    );
+
+    VX_execute_if #(
+        .data_t (sfu_execute_t)
+    ) tfu_execute_if();
+    assign tfu_execute_if.valid = pe_execute_if[PE_IDX_TFU].valid && tfu_dispatch_ok;
+    assign tfu_execute_if.data  = pe_execute_if[PE_IDX_TFU].data;
+    assign pe_execute_if[PE_IDX_TFU].ready = tfu_execute_if.ready && tfu_dispatch_ok;
+
     VX_tfu_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-tfu", INSTANCE_ID))),
         .NUM_LANES   (NUM_LANES)
     ) tfu_unit (
-        .clk        (clk),
-        .reset      (reset),
-        .execute_if (pe_execute_if[PE_IDX_TFU]),
+        .clk        (tfu_clk),
+        .reset      (tfu_reset),
+        .execute_if (tfu_execute_if),
         .result_if  (pe_result_if[PE_IDX_TFU])
     );
 `endif

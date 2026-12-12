@@ -571,6 +571,32 @@ YOSYS = false
 SYNOPSYS = false
 SV_DPI = false
 
+[gating]
+# Unit-level clock gating of the execution units (ALU, LSU, FPU, TCU, TFU): a unit's
+# clock stops while it has no instruction in flight and none being dispatched to it.
+VX_CFG_UNIT_CG_ENABLE = false
+# Timeout power gating of the FPU, TCU and TFU (requires UNIT_CG): a domain powers
+# down after PG_TIMEOUT idle cycles and takes PG_WAKE_LAT cycles to wake, the last
+# PG_RESET_CYCLES of them with its clock running and its reset held. Domains power
+# down at the end of each kernel launch on the core and are woken at the next one.
+# PG_TIMEOUT 128 is the best single timeout at ASAP7 SS 100C (8192 at TT).
+VX_CFG_UNIT_PG_ENABLE = false
+VX_CFG_PG_TIMEOUT = 128
+VX_CFG_PG_WAKE_LAT = 20
+VX_CFG_PG_RESET_CYCLES = 8
+# History-guided timeout per kernel (requires UNIT_PG): a PG_HIST_ENTRIES-entry table
+# keyed on the kernel entry PC learns each domain's timeout from its idle runs; an
+# entry is used at confidence >= PG_THETA, else PG_TIMEOUT. The choice maximizes the
+# leakage saving under a wake-stall cap of PG_CAP_PCT percent of the launch, with the
+# break-even idle times PG_BET_* (ASAP7 SS 100C; TT: FPU 7956, TCU 1947, TFU 4237).
+VX_CFG_PG_HISTORY_ENABLE = false
+VX_CFG_PG_HIST_ENTRIES = 8
+VX_CFG_PG_THETA = 2
+VX_CFG_PG_CAP_PCT = 1
+VX_CFG_PG_BET_FPU = 799
+VX_CFG_PG_BET_TCU = 198
+VX_CFG_PG_BET_TFU = 442
+
 [debug]
 VX_DBG_STALL_TIMEOUT = "expr: (100000 * (1 << ($VX_CFG_L2_ENABLED + $VX_CFG_L3_ENABLED)))"
 VX_DBG_DEBUG_LEVEL = 3
