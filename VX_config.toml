@@ -575,6 +575,13 @@ SV_DPI = false
 # Unit-level clock gating of the execution units (ALU, LSU, FPU, TCU, TFU): a unit's
 # clock stops while it has no instruction in flight and none being dispatched to it.
 VX_CFG_UNIT_CG_ENABLE = false
+# Timeout power gating of the FPU, TCU and TFU (requires UNIT_CG): a domain powers
+# down after PG_TIMEOUT idle cycles and takes PG_WAKE_LAT cycles to wake, the last
+# PG_RESET_CYCLES of them with its clock running and its reset held.
+VX_CFG_UNIT_PG_ENABLE = false
+VX_CFG_PG_TIMEOUT = 64
+VX_CFG_PG_WAKE_LAT = 20
+VX_CFG_PG_RESET_CYCLES = 8
 
 [debug]
 VX_DBG_STALL_TIMEOUT = "expr: (100000 * (1 << ($VX_CFG_L2_ENABLED + $VX_CFG_L3_ENABLED)))"

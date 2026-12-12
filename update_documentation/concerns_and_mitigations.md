@@ -47,6 +47,17 @@ Vortex checkout at `vortex/` (commit `ca18837bd`). Concerns are ordered so that 
 > AND, not the library ICG cell; map it before power/timing runs (vectorless power is invalid
 > across the latch/AND).
 
+> **Step 6 outcome (2026-11-27)** — details in `step6.md`: timeout power gating (B3) of FPU, TCU,
+> TFU implemented (`VX_CFG_UNIT_PG_ENABLE`, timeout/wake/reset-cycle parameters). Decisions: state
+> loss modelled by **holding the domain reset during PG + WAKING**; **TCU tile buffers stay
+> powered**; **launch detection and launch pre-wake move to step 7**. Two drain-check gaps fixed
+> (TCU↔LSU metadata traffic; the FPU's registered fflags CSR write). 63 runs (21 tests × off/CG/PG)
+> pass; CG stays cycle-neutral; PG costs −0.7% to +5.7% cycles at timeout 64 / wake 20. RTL detects
+> demand at dispatch (wake stall = WAKE_LAT + 1), unlike the model's decode-time detection.
+> Integrated on `unit_level_cg_step` with AK17111's commits: an equivalent FPU fflags fix (one kept)
+> and **clock gating of the SFU warp-control unit**, which narrows the 6a deviation (CSR unit,
+> `csr_fpu` and CTA context RAM remain ungated).
+
 | # | Concern | Affects | Status |
 |---|---|---|---|
 | 1 | When the CG→PG decision is made (+ CG/PG sequencing and energy accounting) | §3.1, §3.3, §3.4, §4.1, §4.3 | **Decided: option B** (parameters TBD in step 4) |
